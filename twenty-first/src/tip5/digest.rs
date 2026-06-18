@@ -229,18 +229,46 @@ impl Digest {
         Tip5::hash_pair(self, Self::ALL_ZERO)
     }
 
-    /// Encode digest as hex.
+    /// Encode the digest as lowercase hex, using 16 digits for each element in
+    /// [`Self::values`] order. Each element's canonical value is encoded as eight
+    /// little-endian bytes.
+    ///
+    /// Lexicographic ordering of these strings can differ from [`Digest`]'s
+    /// [`Ord`] ordering. Human-readable serialization uses this hex encoding.
     ///
     /// Since `Digest` also implements [`LowerHex`][lo] and [`UpperHex`][up], it is
     /// possible to `{:x}`-format directly, _e.g._, `print!("{digest:x}")`.
     ///
     /// [lo]: fmt::LowerHex
     /// [up]: fmt::UpperHex
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use twenty_first::bfe_array;
+    /// use twenty_first::prelude::BFieldElement;
+    /// use twenty_first::prelude::Digest;
+    ///
+    /// let digest = Digest::new(bfe_array![0x0102, 3, 0, 0, 0]);
+    /// let hex = concat!(
+    ///     "0201000000000000",
+    ///     "0300000000000000",
+    ///     "0000000000000000",
+    ///     "0000000000000000",
+    ///     "0000000000000000",
+    /// );
+    /// assert_eq!(digest.to_hex(), hex);
+    /// assert_eq!(Digest::try_from_hex(hex).unwrap(), digest);
+    /// ```
     pub fn to_hex(self) -> String {
         format!("{self:x}")
     }
 
-    /// Decode hex string to [`Digest`]. Must not include leading “0x”.
+    /// Decode a hex string in the format described by [`Self::to_hex`].
+    ///
+    /// Accepts either letter case and requires exactly 80 hex digits without a
+    /// `0x` prefix. Each eight-byte chunk must encode a canonical
+    /// [`BFieldElement`] value below [`BFieldElement::P`].
     pub fn try_from_hex(data: impl AsRef<[u8]>) -> Result<Self, TryFromHexDigestError> {
         let slice = hex::decode(data)?;
         Ok(Self::try_from(&slice as &[u8])?)
