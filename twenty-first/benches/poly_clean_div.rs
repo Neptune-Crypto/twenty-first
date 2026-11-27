@@ -51,5 +51,18 @@ fn poly_clean_div<const LOG2_NUM_DEG: usize, const LOG2_DEN_DEG: usize>(c: &mut 
     let id = BenchmarkId::new("Clean", bench_param());
     group.bench_function(id, |b| b.iter(|| num.clone().clean_divide(den.clone())));
 
+    let id = BenchmarkId::new("ParClean", bench_param());
+    group.bench_function(id, |b| b.iter(|| num.clone().par_clean_divide(den.clone())));
+
+    let num = Polynomial::<XFieldElement>::new(random_elements(1 << LOG2_NUM_DEG));
+    let den = Polynomial::<XFieldElement>::new(random_elements((1 << LOG2_DEN_DEG) + 1));
+    let num = num * den.clone();
+
+    let id = BenchmarkId::new("Long XFE", bench_param());
+    group.bench_function(id, |b| b.iter(|| num.divide(&den)));
+
+    let id = BenchmarkId::new("ParClean XFE", bench_param());
+    group.bench_function(id, |b| b.iter(|| num.clone().par_clean_divide(den.clone())));
+
     group.finish();
 }
