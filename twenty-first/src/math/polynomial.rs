@@ -443,12 +443,11 @@ where
         let mut squared_coefficients = vec![FF::ZERO; squared_coefficient_len];
 
         let two = FF::ONE + FF::ONE;
-        for i in 0..self.coefficients.len() {
-            let ci = self.coefficients[i];
+        // Trailing zero coefficients would index out of bounds.
+        let coefficients = &self.coefficients[..=self.degree() as usize];
+        for (i, &ci) in coefficients.iter().enumerate() {
             squared_coefficients[2 * i] += ci * ci;
-
-            for j in i + 1..self.coefficients.len() {
-                let cj = self.coefficients[j];
+            for (j, &cj) in coefficients.iter().enumerate().skip(i + 1) {
                 squared_coefficients[i + j] += two * ci * cj;
             }
         }
@@ -991,12 +990,11 @@ where
         let two = one + one;
         let mut squared_coefficients = vec![zero; squared_coefficient_len];
 
-        for i in 0..self.coefficients.len() {
-            let ci = self.coefficients[i];
+        // Trailing zero coefficients would index out of bounds.
+        let coefficients = &self.coefficients[..=self.degree() as usize];
+        for (i, &ci) in coefficients.iter().enumerate() {
             squared_coefficients[2 * i] += ci * ci;
-
-            for j in i + 1..self.coefficients.len() {
-                let cj = self.coefficients[j];
+            for (j, &cj) in coefficients.iter().enumerate().skip(i + 1) {
                 squared_coefficients[i + j] += two * ci * cj;
             }
         }
@@ -4973,6 +4971,20 @@ mod tests {
     #[macro_rules_attr::apply(proptest)]
     fn polynomial_squaring_is_equivalent_to_multiplication_with_self(poly: BfePoly) {
         prop_assert_eq!(poly.clone() * poly.clone(), poly.square());
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn squaring_ignores_trailing_zero_coefficients(
+        poly: BfePoly,
+        #[strategy(1_usize..10)] num_zeros: usize,
+    ) {
+        let mut coefficients = poly.coefficients().to_vec();
+        coefficients.resize(coefficients.len() + num_zeros, bfe!(0));
+        let padded = Polynomial::new(coefficients);
+
+        let square = poly.clone() * poly;
+        prop_assert_eq!(&square, &padded.square());
+        prop_assert_eq!(&square, &padded.slow_square());
     }
 
     #[macro_rules_attr::apply(proptest)]
