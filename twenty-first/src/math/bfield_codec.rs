@@ -442,7 +442,10 @@ where
         };
 
         // Indicated sequence length is 1 + field size, as the size indicator takes up 1 word.
-        let indicated_sequence_length = coefficients_field_length_indicator + 1;
+        let Some(indicated_sequence_length) = coefficients_field_length_indicator.checked_add(1)
+        else {
+            return Err(Self::Error::Other(BFieldCodecError::InvalidLengthIndicator));
+        };
         let decoded_vec = match sequence.len().cmp(&indicated_sequence_length) {
             Ordering::Equal => Vec::<T>::decode(&sequence[1..]),
             Ordering::Less => Err(BFieldCodecError::SequenceTooShort),
@@ -529,12 +532,16 @@ fn bfield_codec_decode_list_with_dynamically_sized_items<T: BFieldCodec>(
             .ok_or(BFieldCodecError::MissingLengthIndicator)?;
         let item_length = usize::try_from(item_length)?;
         sequence_index += 1;
-        if sequence.len() < sequence_index + item_length {
-            return Err(BFieldCodecError::SequenceTooShort);
-        }
-        let item = *T::decode(&sequence[sequence_index..sequence_index + item_length])
-            .map_err(|e| e.into())?;
-        sequence_index += item_length;
+
+        // On targets with 32-bit `usize`, like wasm32, the sum can overflow.
+        let item_end = sequence_index
+            .checked_add(item_length)
+            .ok_or(BFieldCodecError::SequenceTooShort)?;
+        let raw_item = sequence
+            .get(sequence_index..item_end)
+            .ok_or(BFieldCodecError::SequenceTooShort)?;
+        let item = *T::decode(raw_item).map_err(|e| e.into())?;
+        sequence_index = item_end;
         vec.push(item);
     }
     if sequence.len() != sequence_index {
@@ -1040,6 +1047,15 @@ mod tests {
             prop_assert!(VecWithZst::static_length().is_none());
             test_data.assert_decoding_too_long_encoding_fails()?;
             test_data.assert_decoded_encoding_is_self()?;
+        }
+
+        /// On targets with 32-bit `usize`, like wasm32, the item's end index
+        /// used to overflow.
+        #[macro_rules_attr::apply(test)]
+        fn decoding_vec_with_item_length_u32_max_fails() {
+            let mut encoding = bfe_vec![1, u32::MAX];
+            encoding.resize(16, bfe!(0));
+            assert!(Vec::<Vec<BFieldElement>>::decode(&encoding).is_err());
         }
 
         #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec, Arbitrary)]
