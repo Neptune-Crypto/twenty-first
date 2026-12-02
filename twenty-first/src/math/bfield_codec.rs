@@ -504,10 +504,15 @@ fn bfield_codec_decode_list_with_statically_sized_items<T: BFieldCodec>(
         return Err(BFieldCodecError::SequenceTooLong);
     }
 
-    // `chunks_exact` panics on argument 0
+    // Items of length 0 take up no space in the encoding, so the encoding does
+    // not bound their number. Decoding any number of them would let a short
+    // encoding cost arbitrary time and memory. Also, `chunks_exact` panics on
+    // argument 0.
     if item_length == 0 {
-        let vec = (0..num_items).map(|_| *T::decode(&[]).unwrap()).collect();
-        return Ok(vec);
+        return match num_items {
+            0 => Ok(Vec::new()),
+            _ => Err(BFieldCodecError::InvalidLengthIndicator),
+        };
     }
 
     // Initializing the vector with the indicated capacity allows a DOS.
@@ -1040,13 +1045,26 @@ mod tests {
         #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec, Arbitrary)]
         struct VecWithZst(Vec<()>);
 
-        /// Because Zero-Sized Types don't take up space in the encoding,
-        /// many of the usual checks are nonsensical.
+        /// Because Zero-Sized Types don't take up space in the encoding, the
+        /// encoding does not bound their number. Hence, only empty lists of
+        /// them can be decoded.
         #[macro_rules_attr::apply(proptest)]
         fn vec_with_zst(test_data: BFieldCodecPropertyTestData<VecWithZst>) {
             prop_assert!(VecWithZst::static_length().is_none());
             test_data.assert_decoding_too_long_encoding_fails()?;
-            test_data.assert_decoded_encoding_is_self()?;
+
+            let decoding = VecWithZst::decode(&test_data.encoding);
+            if test_data.value.0.is_empty() {
+                prop_assert_eq!(&test_data.value, &*decoding.unwrap());
+            } else {
+                prop_assert!(decoding.is_err());
+            }
+        }
+
+        #[macro_rules_attr::apply(test)]
+        fn decoding_huge_vec_of_zero_length_items_fails_fast() {
+            let encoding = bfe_vec![1, BFieldElement::MAX];
+            assert!(VecWithZst::decode(&encoding).is_err());
         }
 
         /// On targets with 32-bit `usize`, like wasm32, the item's end index
