@@ -208,7 +208,7 @@ impl<'de> Deserialize<'de> for BFieldElement {
     where
         D: Deserializer<'de>,
     {
-        Ok(Self::new(u64::deserialize(deserializer)?))
+        Self::try_new(u64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -848,6 +848,13 @@ mod tests {
         let serialized = serde_json::to_string(&bfe).unwrap();
         let deserialized: BFieldElement = serde_json::from_str(&serialized).unwrap();
         prop_assert_eq!(bfe, deserialized);
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn deserializing_non_canonical_u64_fails(#[strategy(BFieldElement::P..=u64::MAX)] value: u64) {
+        prop_assert!(serde_json::from_str::<BFieldElement>(&value.to_string()).is_err());
+        let bytes = bincode::serialize(&value).unwrap();
+        prop_assert!(bincode::deserialize::<BFieldElement>(&bytes).is_err());
     }
 
     #[macro_rules_attr::apply(proptest)]
