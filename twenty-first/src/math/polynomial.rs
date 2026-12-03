@@ -814,10 +814,31 @@ where
         }
     };
 
+    /// `true` if `quotient · divisor` agrees with `self` in a random point;
+    /// `false` otherwise. If `self ≠ quotient · divisor`, the probability of
+    /// `true` is at most `max(deg(self), deg(quotient) + deg(divisor)) / p`.
+    fn is_probably_multiple(
+        &self,
+        divisor: &Polynomial<'_, FF>,
+        quotient: &Polynomial<'_, FF>,
+    ) -> bool
+    where
+        FF: Mul<BFieldElement, Output = FF>,
+    {
+        let point: BFieldElement = rand::random();
+        let quotient_value: FF = quotient.evaluate(point);
+        let divisor_value: FF = divisor.evaluate(point);
+        let dividend_value: FF = self.evaluate(point);
+
+        quotient_value * divisor_value == dividend_value
+    }
+
     /// A fast, parallel way of dividing two polynomials. Only works if
     /// division is clean, _i.e._, if the remainder of polynomial long division
     /// is [zero]. This **must** be known ahead of time. If division is
-    /// unclean, this method produces a wrong result. Use
+    /// unclean, the result is wrong, and since the coset is random (see
+    /// below), it can differ between calls with the same arguments. Debug
+    /// builds catch an unclean division with high probability and panic. Use
     /// [`Polynomial::divide`] for more generality.
     ///
     /// The quotient is computed on a coset of a subgroup of order a power of
@@ -830,7 +851,8 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the divisor is [zero].
+    /// - Panics if the divisor is [zero].
+    /// - In debug builds, panics with high probability if division is unclean.
     ///
     /// [zero]: Polynomial::is_zero
     #[must_use]
@@ -848,15 +870,22 @@ where
         assert!(divisor.degree() >= 0, "divisor should be non-zero");
         if dividend.degree() < divisor.degree() {
             // Clean division implies that the dividend is zero.
+            debug_assert_eq!(-1, dividend.degree(), "division should be clean");
             return Polynomial::new(vec![]);
         }
 
-        loop {
+        let quotient = loop {
             let offset: BFieldElement = rand::random();
             if let Some(quotient) = dividend.par_clean_divide_on_coset(&divisor, offset) {
-                return quotient;
+                break quotient;
             }
-        }
+        };
+        debug_assert!(
+            dividend.is_probably_multiple(&divisor, &quotient),
+            "division should be clean"
+        );
+
+        quotient
     }
 
     /// Sequential version of
@@ -3418,15 +3447,18 @@ impl Polynomial<'_, BFieldElement> {
 
     /// A fast way of dividing two polynomials. Only works if division is clean,
     /// _i.e._, if the remainder of polynomial long division is [zero]. This
-    /// **must** be known ahead of time. If division is unclean, this method
-    /// produces a wrong result. Use [`Polynomial::divide`] for more generality.
+    /// **must** be known ahead of time. If division is unclean, the result is
+    /// wrong, and since the coset is random, it can differ between calls with
+    /// the same arguments. Debug builds catch an unclean division with high
+    /// probability and panic. Use [`Polynomial::divide`] for more generality.
     ///
     /// This is the sequential counterpart of
     /// [`par_clean_divide`](Self::par_clean_divide), and uses the same method.
     ///
     /// # Panics
     ///
-    /// Panics if the divisor is [zero].
+    /// - Panics if the divisor is [zero].
+    /// - In debug builds, panics with high probability if division is unclean.
     ///
     /// [zero]: Polynomial::is_zero
     #[must_use]
@@ -3441,15 +3473,22 @@ impl Polynomial<'_, BFieldElement> {
         assert!(divisor.degree() >= 0, "divisor should be non-zero");
         if dividend.degree() < divisor.degree() {
             // Clean division implies that the dividend is zero.
+            debug_assert_eq!(-1, dividend.degree(), "division should be clean");
             return Polynomial::new(vec![]);
         }
 
-        loop {
+        let quotient = loop {
             let offset: BFieldElement = rand::random();
             if let Some(quotient) = dividend.clean_divide_on_coset(&divisor, offset) {
-                return quotient;
+                break quotient;
             }
-        }
+        };
+        debug_assert!(
+            dividend.is_probably_multiple(&divisor, &quotient),
+            "division should be clean"
+        );
+
+        quotient
     }
 }
 
@@ -4909,6 +4948,33 @@ mod tests {
         let a = Polynomial::zerofier(&a_roots);
         let b = Polynomial::zerofier(&a_roots[..num_b_roots]);
         prop_assert_eq!(a.clone().clean_divide(b.clone()), a.par_clean_divide(b));
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_division_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 0, 0, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.clean_divide(divisor);
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_parallel_division_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 0, 0, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.par_clean_divide(divisor);
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_division_by_higher_degree_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.clean_divide(divisor);
     }
 
     #[macro_rules_attr::apply(proptest)]
