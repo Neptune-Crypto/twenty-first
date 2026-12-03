@@ -367,6 +367,11 @@ impl Mmr for MmrAccumulator {
             );
         }
 
+        // The MMR after the appends must not have more than u64::MAX leafs.
+        let num_appends = u64::try_from(appended_leafs.len());
+        if num_appends.map_or(true, |n| self.leaf_count.checked_add(n).is_none()) {
+            return false;
+        }
         for (append_count, &leaf_to_append) in (0..).zip(appended_leafs) {
             let (calculated_new_peaks, _) = shared_basic::calculate_new_peaks_from_append(
                 self.leaf_count + append_count,
@@ -709,6 +714,14 @@ mod tests {
         let honest_mp = ArchivalMmr::new_from_leafs(leafs.clone()).prove_membership(0);
         let mutation = vec![LeafMutation::new(0, new_leaf, honest_mp)];
         assert!(!mmra.verify_batch_update(&mmra.peaks(), &[], mutation, &[]));
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn verify_batch_update_rejects_appends_beyond_max_leaf_count() {
+        let mmra = MmrAccumulator::init(random_elements(64), u64::MAX);
+        let new_peaks = mmra.peaks();
+        let appends = [random(), random()];
+        assert!(!mmra.verify_batch_update(&new_peaks, &appends, vec![], &[]));
     }
 
     #[macro_rules_attr::apply(test)]
