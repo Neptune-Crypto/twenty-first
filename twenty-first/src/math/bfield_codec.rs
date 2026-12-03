@@ -397,7 +397,16 @@ impl<T: BFieldCodec> BFieldCodec for Vec<T> {
         Ok(Box::new(vec))
     }
 
+    /// # Panics
+    ///
+    /// Panics if `self` is non-empty and its items have static length 0, like
+    /// `()` or `PhantomData`. Decoding rejects such encodings, since they do
+    /// not bound the number of items.
     fn encode(&self) -> Vec<BFieldElement> {
+        assert!(
+            self.is_empty() || T::static_length() != Some(0),
+            "cannot encode a non-empty list of items of length 0"
+        );
         let mut encoding = bfe_vec![self.len()];
         encoding.extend(bfield_codec_encode_list(self.iter()));
         encoding
@@ -1042,23 +1051,32 @@ mod tests {
 
         test_case! { fn with_nested_vec for WithNestedVec: None }
 
-        #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec, Arbitrary)]
+        #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec)]
         struct VecWithZst(Vec<()>);
 
         /// Because Zero-Sized Types don't take up space in the encoding, the
         /// encoding does not bound their number. Hence, only empty lists of
-        /// them can be decoded.
-        #[macro_rules_attr::apply(proptest)]
-        fn vec_with_zst(test_data: BFieldCodecPropertyTestData<VecWithZst>) {
-            prop_assert!(VecWithZst::static_length().is_none());
-            test_data.assert_decoding_too_long_encoding_fails()?;
+        /// them can be encoded and decoded.
+        #[macro_rules_attr::apply(test)]
+        fn empty_vec_with_zst_round_trips() {
+            assert!(VecWithZst::static_length().is_none());
+            let value = VecWithZst(vec![]);
+            let encoding = value.encode();
+            assert_eq!(value, *VecWithZst::decode(&encoding).unwrap());
 
-            let decoding = VecWithZst::decode(&test_data.encoding);
-            if test_data.value.0.is_empty() {
-                prop_assert_eq!(&test_data.value, &*decoding.unwrap());
-            } else {
-                prop_assert!(decoding.is_err());
-            }
+            let too_long_encoding = [encoding, bfe_vec![0]].concat();
+            assert!(VecWithZst::decode(&too_long_encoding).is_err());
+        }
+
+        #[macro_rules_attr::apply(test)]
+        #[should_panic(expected = "cannot encode a non-empty list of items of length 0")]
+        fn encoding_non_empty_vec_with_zst_panics() {
+            let _ = VecWithZst(vec![()]).encode();
+        }
+
+        #[macro_rules_attr::apply(test)]
+        fn decoding_non_empty_vec_with_zst_fails() {
+            assert!(VecWithZst::decode(&bfe_array![1]).is_err());
         }
 
         #[macro_rules_attr::apply(test)]
