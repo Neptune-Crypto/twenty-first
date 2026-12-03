@@ -308,6 +308,9 @@ impl Mmr for MmrAccumulator {
         leaf_mutations: Vec<LeafMutation>,
         old_leafs: &[Digest],
     ) -> bool {
+        if !self.is_consistent() {
+            return false;
+        }
         if leaf_mutations.len() != old_leafs.len() {
             return false;
         }
@@ -316,6 +319,18 @@ impl Mmr for MmrAccumulator {
             return false;
         }
         if manipulated_leaf_indices.any(|idx| idx >= self.leaf_count) {
+            return false;
+        }
+
+        // Without this check, an authentication path could commit to
+        // arbitrary values for all other leafs under the same peak. Checking
+        // all proofs before applying any mutation also ensures that updating
+        // the remaining proofs only ever sees well-formed ones.
+        let all_proofs_are_valid = leaf_mutations.iter().zip(old_leafs).all(|(m, &old_leaf)| {
+            m.membership_proof
+                .verify(m.leaf_index, old_leaf, &self.peaks, self.leaf_count)
+        });
+        if !all_proofs_are_valid {
             return false;
         }
 
@@ -331,21 +346,10 @@ impl Mmr for MmrAccumulator {
             .multiunzip();
 
         let mut running_peaks = self.peaks.clone();
-        for &old_leaf in old_leafs {
+        for _ in old_leafs {
             let membership_proof = updated_membership_proofs.pop().unwrap();
             let new_leaf_value = leaf_mutation_target_values.pop().unwrap();
             let leaf_index_mutated_leaf = leaf_mutation_indices.pop().unwrap();
-
-            // Without this check, the authentication path could commit to
-            // arbitrary values for all other leafs under the same peak.
-            if !membership_proof.verify(
-                leaf_index_mutated_leaf,
-                old_leaf,
-                &running_peaks,
-                self.leaf_count,
-            ) {
-                return false;
-            }
 
             // Calculate the new peaks after mutating a leaf
             running_peaks = shared_basic::calculate_new_peaks_from_leaf_mutation(
@@ -714,6 +718,26 @@ mod tests {
         let honest_mp = ArchivalMmr::new_from_leafs(leafs.clone()).prove_membership(0);
         let mutation = vec![LeafMutation::new(0, new_leaf, honest_mp)];
         assert!(!mmra.verify_batch_update(&mmra.peaks(), &[], mutation, &[]));
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn verify_batch_update_rejects_malformed_path_after_valid_mutation() {
+        let leafs: Vec<Digest> = random_elements(4);
+        let mmra = MmrAccumulator::new_from_leafs(leafs.clone());
+        let honest_mp = ArchivalMmr::new_from_leafs(leafs.clone()).prove_membership(0);
+        let malformed_mp = MmrMembershipProof::new(random_elements(64));
+        let mutations = vec![
+            LeafMutation::new(0, random(), honest_mp),
+            LeafMutation::new(1, random(), malformed_mp),
+        ];
+        let old_leafs = [leafs[0], leafs[1]];
+        assert!(!mmra.verify_batch_update(&mmra.peaks(), &[], mutations, &old_leafs));
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn verify_batch_update_rejects_inconsistent_accumulator() {
+        let mmra = MmrAccumulator::init(random_elements(2), 1);
+        assert!(!mmra.verify_batch_update(&mmra.peaks(), &[random()], vec![], &[]));
     }
 
     #[macro_rules_attr::apply(test)]
