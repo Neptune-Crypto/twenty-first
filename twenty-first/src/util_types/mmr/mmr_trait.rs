@@ -156,13 +156,19 @@ pub trait Mmr {
         mutation_data: Vec<LeafMutation>,
     ) -> Vec<usize>;
 
-    /// `true` iff a list of leaf mutations and a list of appends results in the expected
-    /// `new_peaks`.
+    /// `true` iff applying the `leaf_mutations`, then appending the
+    /// `appended_leafs`, results in the `new_peaks`.
+    ///
+    /// The leafs being mutated have the values `old_leafs` before the
+    /// mutation, in the same order as the `leaf_mutations`. All membership
+    /// proofs in the `leaf_mutations` must be valid for `self`, _i.e._,
+    /// before any mutation has been applied; otherwise, `false` is returned.
     fn verify_batch_update(
         &self,
         new_peaks: &[Digest],
         appended_leafs: &[Digest],
         leaf_mutations: Vec<LeafMutation>,
+        old_leafs: &[Digest],
     ) -> bool;
 
     /// Derive an MMR accumulator, which contains only peaks and the number of

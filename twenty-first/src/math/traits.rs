@@ -63,8 +63,23 @@ pub trait ModPowU32 {
     fn mod_pow_u32(&self, exp: u32) -> Self;
 }
 
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for crate::prelude::BFieldElement {}
+    impl Sealed for crate::prelude::XFieldElement {}
+}
+
+/// A finite field.
+///
+/// This trait is sealed and implemented for [`BFieldElement`] and
+/// [`XFieldElement`], because SIMD kernels, like the NTT's, rely on the
+/// memory layout of its implementors.
+///
+/// [`BFieldElement`]: crate::math::b_field_element::BFieldElement
+/// [`XFieldElement`]: crate::math::x_field_element::XFieldElement
 pub trait FiniteField:
-    Copy
+    sealed::Sealed
+    + Copy
     + Debug
     + Display
     + Eq
@@ -97,7 +112,9 @@ pub trait FiniteField:
     ///
     /// SIMD kernels, like the NTT's, use this to process the base field limbs
     /// of many elements at once. Setting it for a type whose layout does not
-    /// match the description is unsound.
+    /// match the description is unsound, which is why [`FiniteField`] is
+    /// sealed.
+    #[doc(hidden)]
     const NUM_BFE_LIMBS: Option<usize> = None;
 
     /// Montgomery Batch Inversion

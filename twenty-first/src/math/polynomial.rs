@@ -115,10 +115,11 @@ impl<FF: FiniteField> Debug for Polynomial<'_, FF> {
     }
 }
 
-// Not derived because `PartialEq` is also not derived.
+// Not derived because `PartialEq` is also not derived. Like `PartialEq`,
+// ignores trailing zero coefficients, so that equal polynomials hash equally.
 impl<FF: FiniteField> Hash for Polynomial<'_, FF> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.coefficients.hash(state);
+        self.coefficients().hash(state);
     }
 }
 
@@ -443,12 +444,11 @@ where
         let mut squared_coefficients = vec![FF::ZERO; squared_coefficient_len];
 
         let two = FF::ONE + FF::ONE;
-        for i in 0..self.coefficients.len() {
-            let ci = self.coefficients[i];
+        // Trailing zero coefficients would index out of bounds.
+        let coefficients = &self.coefficients[..=self.degree() as usize];
+        for (i, &ci) in coefficients.iter().enumerate() {
             squared_coefficients[2 * i] += ci * ci;
-
-            for j in i + 1..self.coefficients.len() {
-                let cj = self.coefficients[j];
+            for (j, &cj) in coefficients.iter().enumerate().skip(i + 1) {
                 squared_coefficients[i + j] += two * ci * cj;
             }
         }
@@ -794,6 +794,181 @@ where
     /// Extracted from `cargo bench --bench poly_mul` on mjolnir.
     const FAST_MULTIPLY_CUTOFF_THRESHOLD: isize = 1 << 8;
 
+    /// [Parallel clean division](Self::par_clean_divide) is slower than
+    /// [naïve division](Self::naive_divide) for divisors of degree less than
+    /// this threshold.
+    ///
+    /// Measured on a 24-thread i9-12900K, for dividends of degree 2^12 to
+    /// 2^20; `cargo bench --bench poly_clean_div` makes the same comparison.
+    /// The parallel clean division is faster from divisor degree 32 on for
+    /// extension field polynomials, and from 128 on for base field
+    /// polynomials. Base field arithmetic is cheaper, which favors long
+    /// division.
+    const PAR_CLEAN_DIVIDE_CUTOFF_THRESHOLD: isize = {
+        if cfg!(test) {
+            0
+        } else if matches!(FF::NUM_BFE_LIMBS, Some(1)) {
+            1 << 7
+        } else {
+            1 << 5
+        }
+    };
+
+    /// `true` if `quotient · divisor` agrees with `self` in a random point;
+    /// `false` otherwise. If `self ≠ quotient · divisor`, the probability of
+    /// `true` is at most `max(deg(self), deg(quotient) + deg(divisor)) / p`.
+    fn is_probably_multiple(
+        &self,
+        divisor: &Polynomial<'_, FF>,
+        quotient: &Polynomial<'_, FF>,
+    ) -> bool
+    where
+        FF: Mul<BFieldElement, Output = FF>,
+    {
+        let point: BFieldElement = rand::random();
+        let quotient_value: FF = quotient.evaluate(point);
+        let divisor_value: FF = divisor.evaluate(point);
+        let dividend_value: FF = self.evaluate(point);
+
+        quotient_value * divisor_value == dividend_value
+    }
+
+    /// A fast, parallel way of dividing two polynomials. Only works if
+    /// division is clean, _i.e._, if the remainder of polynomial long division
+    /// is [zero]. This **must** be known ahead of time. If division is
+    /// unclean, the result is wrong, and since the coset is random (see
+    /// below), it can differ between calls with the same arguments. Debug
+    /// builds catch an unclean division with high probability and panic. Use
+    /// [`Polynomial::divide`] for more generality.
+    ///
+    /// The quotient is computed on a coset of a subgroup of order a power of
+    /// two: evaluate dividend and divisor, divide pointwise, interpolate. The
+    /// coset is chosen at random, and chosen anew if the divisor vanishes
+    /// anywhere on it. Since the divisor has at most `deg(divisor)` roots, a
+    /// random coset of order `n` contains one of them with probability at most
+    /// `deg(divisor)·n / (p - 1)`, whatever the divisor. In particular,
+    /// choosing the divisor adversarially does not make retries more likely.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the divisor is [zero].
+    /// - In debug builds, panics with high probability if division is unclean.
+    ///
+    /// [zero]: Polynomial::is_zero
+    #[must_use]
+    pub fn par_clean_divide(self, divisor: Polynomial<'_, FF>) -> Polynomial<'static, FF>
+    where
+        FF: Mul<BFieldElement, Output = FF> + 'static,
+    {
+        let dividend = self;
+        if divisor.degree() < Self::PAR_CLEAN_DIVIDE_CUTOFF_THRESHOLD {
+            let (quotient, remainder) = dividend.divide(&divisor);
+            debug_assert!(remainder.is_zero());
+            return quotient;
+        }
+
+        assert!(divisor.degree() >= 0, "divisor should be non-zero");
+        if dividend.degree() < divisor.degree() {
+            // Clean division implies that the dividend is zero.
+            debug_assert_eq!(-1, dividend.degree(), "division should be clean");
+            return Polynomial::new(vec![]);
+        }
+
+        let quotient = loop {
+            let offset: BFieldElement = rand::random();
+            if let Some(quotient) = dividend.par_clean_divide_on_coset(&divisor, offset) {
+                break quotient;
+            }
+        };
+        debug_assert!(
+            dividend.is_probably_multiple(&divisor, &quotient),
+            "division should be clean"
+        );
+
+        quotient
+    }
+
+    /// Sequential version of
+    /// [`par_clean_divide_on_coset`](Self::par_clean_divide_on_coset).
+    fn clean_divide_on_coset(
+        &self,
+        divisor: &Polynomial<'_, FF>,
+        offset: BFieldElement,
+    ) -> Option<Polynomial<'static, FF>>
+    where
+        FF: Mul<BFieldElement, Output = FF> + 'static,
+    {
+        debug_assert!(divisor.degree() <= self.degree());
+        if offset.is_zero() {
+            return None;
+        }
+        let dividend_deg_plus_1 = usize::try_from(self.degree() + 1).ok()?;
+        let order = dividend_deg_plus_1.next_power_of_two();
+
+        let divisor_values = divisor.fast_coset_evaluate(offset, order);
+        if divisor_values.iter().any(Zero::is_zero) {
+            return None;
+        }
+
+        let dividend_values = self.fast_coset_evaluate(offset, order);
+        let divisor_inverses = FF::batch_inversion(divisor_values);
+        let quotient_values = dividend_values
+            .into_iter()
+            .zip(divisor_inverses)
+            .map(|(dividend, divisor_inverse)| dividend * divisor_inverse)
+            .collect::<Vec<_>>();
+
+        Some(Polynomial::fast_coset_interpolate(offset, &quotient_values))
+    }
+
+    /// [Clean division](Self::par_clean_divide) using the coset of the
+    /// subgroup of order `(deg(self) + 1).next_power_of_two()` with the given
+    /// `offset`.
+    ///
+    /// Returns `None` if the divisor vanishes anywhere on the coset; in
+    /// particular, if `offset` is zero.
+    ///
+    /// Requires `deg(divisor) ≤ deg(self)`.
+    ///
+    /// The quotient `q` has degree less than the order `n` of the coset, so its
+    /// `n` values on the coset determine it. At every point `x` of the coset,
+    /// `self(x) = q(x)·divisor(x)` and `divisor(x) ≠ 0`, hence
+    /// `q(x) = self(x) / divisor(x)`.
+    fn par_clean_divide_on_coset(
+        &self,
+        divisor: &Polynomial<'_, FF>,
+        offset: BFieldElement,
+    ) -> Option<Polynomial<'static, FF>>
+    where
+        FF: Mul<BFieldElement, Output = FF> + 'static,
+    {
+        debug_assert!(divisor.degree() <= self.degree());
+        if offset.is_zero() {
+            return None;
+        }
+        let dividend_deg_plus_1 = usize::try_from(self.degree() + 1).ok()?;
+        let order = dividend_deg_plus_1.next_power_of_two();
+
+        let divisor_values = divisor.par_fast_coset_evaluate(offset, order);
+        if divisor_values.par_iter().any(Zero::is_zero) {
+            return None;
+        }
+
+        let dividend_values = self.par_fast_coset_evaluate(offset, order);
+        let divisor_inverses = FF::par_batch_inversion(divisor_values);
+        let quotient_values = dividend_values
+            .into_par_iter()
+            .zip(divisor_inverses)
+            .with_min_len(MIN_PAR_PASS_LEN)
+            .map(|(dividend, divisor_inverse)| dividend * divisor_inverse)
+            .collect::<Vec<_>>();
+
+        Some(Polynomial::par_fast_coset_interpolate(
+            offset,
+            &quotient_values,
+        ))
+    }
+
     /// [Fast interpolation](Self::fast_interpolate) is slower than
     /// [Lagrange interpolation](Self::lagrange_interpolate) below this
     /// threshold.
@@ -991,12 +1166,11 @@ where
         let two = one + one;
         let mut squared_coefficients = vec![zero; squared_coefficient_len];
 
-        for i in 0..self.coefficients.len() {
-            let ci = self.coefficients[i];
+        // Trailing zero coefficients would index out of bounds.
+        let coefficients = &self.coefficients[..=self.degree() as usize];
+        for (i, &ci) in coefficients.iter().enumerate() {
             squared_coefficients[2 * i] += ci * ci;
-
-            for j in i + 1..self.coefficients.len() {
-                let cj = self.coefficients[j];
+            for (j, &cj) in coefficients.iter().enumerate().skip(i + 1) {
                 squared_coefficients[i + j] += two * ci * cj;
             }
         }
@@ -1487,10 +1661,7 @@ where
         intermediate_remainder.reduce_with_reversed_inverse(modulus, &reversed_modulus_inverse)
     }
 
-    /// Only marked `pub` for benchmarking purposes. Not considered part of the
-    /// public API.
-    #[doc(hidden)]
-    pub fn shift_factor_ntt_with_tail_length(&self) -> (Vec<FF>, usize)
+    pub(crate) fn shift_factor_ntt_with_tail_length(&self) -> (Vec<FF>, usize)
     where
         FF: 'static,
     {
@@ -1589,7 +1760,7 @@ where
     /// # Panics
     ///
     /// Panics if the polynomial is zero, or if its degree is larger than n
-    pub fn structured_multiple_of_degree(&self, n: usize) -> Polynomial<'static, FF> {
+    pub(crate) fn structured_multiple_of_degree(&self, n: usize) -> Polynomial<'static, FF> {
         let Ok(degree) = usize::try_from(self.degree()) else {
             panic!("cannot compute multiples of zero");
         };
@@ -1598,6 +1769,12 @@ where
             return Polynomial::new(
                 [vec![FF::ZERO; n], vec![self.coefficients[0].inverse()]].concat(),
             );
+        }
+        if degree == n {
+            // The only monic multiple of degree n. Also, the general case below
+            // requires n > degree.
+            let leading_coefficient = self.leading_coefficient().unwrap();
+            return self.scalar_mul(leading_coefficient.inverse());
         }
 
         let reverse = self.reverse();
@@ -1609,7 +1786,7 @@ where
         // and arg = n - deg(f).
         // For a modulus of small degree, the quadratic algorithm is cheaper
         // than Newton iteration; see also `fast_reduce`.
-        let precision = (n - degree).max(1);
+        let precision = n - degree;
         let inverse_reverse = if degree * precision <= Self::QUADRATIC_REDUCTION_CUTOFF {
             reverse.formal_power_series_inverse_minimal(precision)
         } else {
@@ -2868,28 +3045,6 @@ where
         Polynomial::new(coefficients)
     }
 
-    /// The degree-`k` polynomial with the same `k + 1` leading coefficients as
-    /// `self`.
-    ///
-    /// To be more precise: The degree of the result will be the minimum of `k`
-    /// and [`Self::degree()`]. This implies, among other things, that if `self`
-    /// [is zero](Self::is_zero()), the result will also be zero, independent
-    /// of `k`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use twenty_first::prelude::*;
-    /// let f = Polynomial::new(bfe_vec![0, 1, 2, 3, 4]); // 4x⁴ + 3x³ + 2x² + 1x¹ + 0
-    /// let g = f.truncate(2);                            // 4x² + 3x¹ + 2
-    /// assert_eq!(Polynomial::new(bfe_vec![2, 3, 4]), g);
-    /// ```
-    pub fn truncate(&self, k: usize) -> Self {
-        let coefficients = self.coefficients.iter().copied();
-        let coefficients = coefficients.rev().take(k + 1).rev().collect();
-        Self::new(coefficients)
-    }
-
     /// `self % x^n`
     ///
     /// A special case of [Self::rem], and faster.
@@ -3292,20 +3447,21 @@ impl Polynomial<'_, BFieldElement> {
 
     /// A fast way of dividing two polynomials. Only works if division is clean,
     /// _i.e._, if the remainder of polynomial long division is [zero]. This
-    /// **must** be known ahead of time. If division is unclean, this method
-    /// might panic or produce a wrong result. Use [`Polynomial::divide`] for
-    /// more generality.
+    /// **must** be known ahead of time. If division is unclean, the result is
+    /// wrong, and since the coset is random, it can differ between calls with
+    /// the same arguments. Debug builds catch an unclean division with high
+    /// probability and panic. Use [`Polynomial::divide`] for more generality.
+    ///
+    /// This is the sequential counterpart of
+    /// [`par_clean_divide`](Self::par_clean_divide), and uses the same method.
     ///
     /// # Panics
     ///
-    /// Panics if
-    /// - the divisor is [zero], or
-    /// - division is not clean, _i.e._, if polynomial long division leaves some
-    ///   non-zero remainder.
+    /// - Panics if the divisor is [zero].
+    /// - In debug builds, panics with high probability if division is unclean.
     ///
     /// [zero]: Polynomial::is_zero
     #[must_use]
-    #[expect(clippy::shadow_unrelated)]
     pub fn clean_divide(self, divisor: Self) -> Polynomial<'static, BFieldElement> {
         let dividend = self;
         if divisor.degree() < Self::CLEAN_DIVIDE_CUTOFF_THRESHOLD {
@@ -3314,112 +3470,25 @@ impl Polynomial<'_, BFieldElement> {
             return quotient;
         }
 
-        // Incompleteness workaround: Manually check whether 0 is a root of the
-        // divisor.
-        // f(0) == 0 <=> f's constant term is 0
-        let mut dividend_coefficients = dividend.coefficients.into_owned();
-        let mut divisor_coefficients = divisor.coefficients.into_owned();
-        if divisor_coefficients.first().is_some_and(Zero::is_zero) {
-            // Clean division implies the dividend also has 0 as a root.
-            assert!(dividend_coefficients[0].is_zero());
-            dividend_coefficients.remove(0);
-            divisor_coefficients.remove(0);
+        assert!(divisor.degree() >= 0, "divisor should be non-zero");
+        if dividend.degree() < divisor.degree() {
+            // Clean division implies that the dividend is zero.
+            debug_assert_eq!(-1, dividend.degree(), "division should be clean");
+            return Polynomial::new(vec![]);
         }
-        let dividend = Polynomial::new(dividend_coefficients);
-        let divisor = Polynomial::new(divisor_coefficients);
 
-        // Incompleteness workaround: Move both dividend and divisor to an
-        // extension field.
-        let offset = XFieldElement::from([0, 1, 0]);
-        let mut dividend_coefficients = dividend.scale(offset).coefficients.into_owned();
-        let mut divisor_coefficients = divisor.scale(offset).coefficients.into_owned();
-
-        // See the comment in `fast_coset_evaluate` why this bound is necessary.
-        let dividend_deg_plus_1 = usize::try_from(dividend.degree() + 1).unwrap();
-        let order = dividend_deg_plus_1.next_power_of_two();
-
-        dividend_coefficients.resize(order, XFieldElement::ZERO);
-        divisor_coefficients.resize(order, XFieldElement::ZERO);
-
-        ntt(&mut dividend_coefficients);
-        ntt(&mut divisor_coefficients);
-
-        let divisor_inverses = XFieldElement::batch_inversion(divisor_coefficients);
-        let mut quotient_codeword = dividend_coefficients
-            .into_iter()
-            .zip(divisor_inverses)
-            .map(|(l, r)| l * r)
-            .collect_vec();
-
-        intt(&mut quotient_codeword);
-        let quotient = Polynomial::new(quotient_codeword);
-
-        // If the division was clean, “unscaling” brings all coefficients back
-        // to the base field.
-        let Cow::Owned(coeffs) = quotient.scale(offset.inverse()).coefficients else {
-            unreachable!();
+        let quotient = loop {
+            let offset: BFieldElement = rand::random();
+            if let Some(quotient) = dividend.clean_divide_on_coset(&divisor, offset) {
+                break quotient;
+            }
         };
-
-        Polynomial::new(coeffs.into_iter().map(|c| c.unlift().unwrap()).collect())
-    }
-
-    /// Parallel version of [`clean_divide`](Self::clean_divide).
-    pub fn par_clean_divide(self, divisor: Self) -> Polynomial<'static, BFieldElement> {
-        let dividend = self;
-        if divisor.degree() < Self::CLEAN_DIVIDE_CUTOFF_THRESHOLD {
-            let (quotient, remainder) = dividend.divide(&divisor);
-            debug_assert!(remainder.is_zero());
-            return quotient;
-        }
-
-        // See `clean_divide` for the reasoning behind the following two
-        // workarounds.
-        let mut dividend_coefficients = dividend.coefficients.into_owned();
-        let mut divisor_coefficients = divisor.coefficients.into_owned();
-        if divisor_coefficients.first().is_some_and(Zero::is_zero) {
-            assert!(dividend_coefficients[0].is_zero());
-            dividend_coefficients.remove(0);
-            divisor_coefficients.remove(0);
-        }
-        let reduced_dividend = Polynomial::new(dividend_coefficients);
-        let reduced_divisor = Polynomial::new(divisor_coefficients);
-
-        let offset = XFieldElement::from([0, 1, 0]);
-        let dividend_deg_plus_1 = usize::try_from(reduced_dividend.degree() + 1).unwrap();
-        let order = dividend_deg_plus_1.next_power_of_two();
-
-        let mut scaled_dividend = reduced_dividend.par_scaled_coefficients(offset, order);
-        let mut scaled_divisor = reduced_divisor.par_scaled_coefficients(offset, order);
-        scaled_dividend.resize(order, XFieldElement::ZERO);
-        scaled_divisor.resize(order, XFieldElement::ZERO);
-
-        rayon::join(
-            || par_ntt(&mut scaled_dividend),
-            || par_ntt(&mut scaled_divisor),
+        debug_assert!(
+            dividend.is_probably_multiple(&divisor, &quotient),
+            "division should be clean"
         );
 
-        let divisor_inverses = XFieldElement::par_batch_inversion(scaled_divisor);
-        let mut quotient_codeword = scaled_dividend
-            .into_par_iter()
-            .zip(divisor_inverses)
-            .with_min_len(MIN_PAR_PASS_LEN)
-            .map(|(l, r)| l * r)
-            .collect::<Vec<_>>();
-
-        par_intt(&mut quotient_codeword);
-        let quotient = Polynomial::new(quotient_codeword);
-
-        let Cow::Owned(coeffs) = quotient.par_scale(offset.inverse()).coefficients else {
-            unreachable!();
-        };
-
-        Polynomial::new(
-            coeffs
-                .into_par_iter()
-                .with_min_len(MIN_PAR_PASS_LEN)
-                .map(|c| c.unlift().unwrap())
-                .collect(),
-        )
+        quotient
     }
 }
 
@@ -4334,52 +4403,6 @@ mod tests {
     }
 
     #[macro_rules_attr::apply(proptest)]
-    fn leading_coefficient_of_truncated_polynomial_is_same_as_original_leading_coefficient(
-        poly: BfePoly,
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let Some(lc) = poly.leading_coefficient() else {
-            let reason = "test is only sensible if polynomial has a leading coefficient";
-            return Err(TestCaseError::Reject(reason.into()));
-        };
-        let truncated_poly = poly.truncate(truncation_point);
-        let Some(trunc_lc) = truncated_poly.leading_coefficient() else {
-            let reason = "test is only sensible if truncated polynomial has a leading coefficient";
-            return Err(TestCaseError::Reject(reason.into()));
-        };
-        prop_assert_eq!(lc, trunc_lc);
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncated_polynomial_is_of_degree_min_of_truncation_point_and_poly_degree(
-        poly: BfePoly,
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let expected_degree = poly.degree().min(truncation_point.try_into().unwrap());
-        prop_assert_eq!(expected_degree, poly.truncate(truncation_point).degree());
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncating_zero_polynomial_gives_zero_polynomial(
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let poly = Polynomial::<BFieldElement>::zero().truncate(truncation_point);
-        prop_assert!(poly.is_zero());
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncation_negates_degree_shifting(
-        #[strategy(0_usize..30)] shift: usize,
-        #[strategy(..50_usize)] truncation_point: usize,
-        #[filter(#poly.degree() >= #truncation_point as isize)] poly: BfePoly,
-    ) {
-        prop_assert_eq!(
-            poly.truncate(truncation_point),
-            poly.shift_coefficients(shift).truncate(truncation_point)
-        );
-    }
-
-    #[macro_rules_attr::apply(proptest)]
     fn zero_polynomial_mod_any_power_of_x_is_zero_polynomial(power: usize) {
         let must_be_zero = Polynomial::<BFieldElement>::zero().mod_x_to_the_n(power);
         prop_assert!(must_be_zero.is_zero());
@@ -4845,6 +4868,78 @@ mod tests {
         prop_assert_eq!(a, par_quotient * b);
     }
 
+    #[macro_rules_attr::apply(proptest)]
+    fn par_clean_division_of_xfe_polynomials_agrees_with_long_division(
+        quotient: Polynomial<'static, XFieldElement>,
+        #[filter(!#divisor.is_zero())] divisor: Polynomial<'static, XFieldElement>,
+    ) {
+        let dividend = quotient.clone() * divisor.clone();
+        prop_assert_eq!(quotient, dividend.par_clean_divide(divisor));
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn par_clean_division_rejects_coset_on_which_divisor_vanishes(
+        quotient: Polynomial<'static, XFieldElement>,
+        #[filter(!#offset.is_zero())] offset: BFieldElement,
+        divisor_cofactor: Polynomial<'static, XFieldElement>,
+    ) {
+        // The divisor has a root at `offset`, which is in the coset.
+        let divisor = Polynomial::<XFieldElement>::from([-offset, bfe!(1)]) * divisor_cofactor;
+        prop_assume!(!divisor.is_zero());
+        prop_assume!(!quotient.is_zero());
+        let dividend = quotient.clone() * divisor.clone();
+        prop_assert!(
+            dividend
+                .par_clean_divide_on_coset(&divisor, offset)
+                .is_none()
+        );
+        prop_assert_eq!(quotient, dividend.par_clean_divide(divisor));
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn clean_division_rejects_coset_on_which_divisor_vanishes(
+        quotient: BfePoly,
+        #[filter(!#offset.is_zero())] offset: BFieldElement,
+        divisor_cofactor: BfePoly,
+    ) {
+        // The divisor has a root at `offset`, which is in the coset.
+        let divisor = BfePoly::from([-offset, bfe!(1)]) * divisor_cofactor;
+        prop_assume!(!divisor.is_zero());
+        prop_assume!(!quotient.is_zero());
+        let dividend = quotient.clone() * divisor.clone();
+        prop_assert!(dividend.clean_divide_on_coset(&divisor, offset).is_none());
+        prop_assert_eq!(quotient, dividend.clean_divide(divisor));
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn clean_division_of_zero_is_zero(
+        #[filter(!#divisor.is_zero())] divisor: BfePoly,
+        divisor_has_root_0: bool,
+    ) {
+        let divisor = if divisor_has_root_0 {
+            divisor.shift_coefficients(1)
+        } else {
+            divisor
+        };
+        prop_assert!(BfePoly::zero().clean_divide(divisor.clone()).is_zero());
+        prop_assert!(BfePoly::zero().par_clean_divide(divisor).is_zero());
+    }
+
+    /// The previous implementation evaluated on the points `x·ωⁱ` in the
+    /// extension field, where `x` is a root of `X³ - X + 1`. It panicked for
+    /// divisors with a root among these points.
+    #[macro_rules_attr::apply(proptest)]
+    fn clean_division_by_multiple_of_extension_field_modulus(
+        quotient: BfePoly,
+        divisor_cofactor: BfePoly,
+    ) {
+        let divisor = Polynomial::new(bfe_vec![1, -1, 0, 1]) * divisor_cofactor;
+        prop_assume!(!divisor.is_zero());
+        let dividend = quotient.clone() * divisor.clone();
+        prop_assert_eq!(&quotient, &dividend.clone().clean_divide(divisor.clone()));
+        prop_assert_eq!(&quotient, &dividend.par_clean_divide(divisor));
+    }
+
     #[macro_rules_attr::apply(proptest(cases = 8))]
     fn parallel_and_sequential_clean_division_agree_on_large_input(
         #[strategy(vec(arb(), 600..1200))] a_roots: Vec<BFieldElement>,
@@ -4853,6 +4948,33 @@ mod tests {
         let a = Polynomial::zerofier(&a_roots);
         let b = Polynomial::zerofier(&a_roots[..num_b_roots]);
         prop_assert_eq!(a.clone().clean_divide(b.clone()), a.par_clean_divide(b));
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_division_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 0, 0, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.clean_divide(divisor);
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_parallel_division_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 0, 0, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.par_clean_divide(divisor);
+    }
+
+    #[cfg(debug_assertions)]
+    #[macro_rules_attr::apply(test)]
+    #[should_panic(expected = "division should be clean")]
+    fn unclean_division_by_higher_degree_panics_in_debug_builds() {
+        let dividend = Polynomial::new(bfe_vec![1, 1]);
+        let divisor = Polynomial::new(bfe_vec![0, 0, 1]);
+        let _ = dividend.clean_divide(divisor);
     }
 
     #[macro_rules_attr::apply(proptest)]
@@ -4973,6 +5095,41 @@ mod tests {
     #[macro_rules_attr::apply(proptest)]
     fn polynomial_squaring_is_equivalent_to_multiplication_with_self(poly: BfePoly) {
         prop_assert_eq!(poly.clone() * poly.clone(), poly.square());
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn hashing_ignores_trailing_zero_coefficients(
+        poly: BfePoly,
+        #[strategy(1_usize..10)] num_zeros: usize,
+    ) {
+        fn hash(poly: &BfePoly) -> u64 {
+            use std::hash::Hasher;
+
+            let mut hasher = std::hash::DefaultHasher::new();
+            poly.hash(&mut hasher);
+            hasher.finish()
+        }
+
+        let mut coefficients = poly.coefficients().to_vec();
+        coefficients.resize(coefficients.len() + num_zeros, bfe!(0));
+        let padded = Polynomial::new(coefficients);
+
+        prop_assert_eq!(&poly, &padded);
+        prop_assert_eq!(hash(&poly), hash(&padded));
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn squaring_ignores_trailing_zero_coefficients(
+        poly: BfePoly,
+        #[strategy(1_usize..10)] num_zeros: usize,
+    ) {
+        let mut coefficients = poly.coefficients().to_vec();
+        coefficients.resize(coefficients.len() + num_zeros, bfe!(0));
+        let padded = Polynomial::new(coefficients);
+
+        let square = poly.clone() * poly;
+        prop_assert_eq!(&square, &padded.square());
+        prop_assert_eq!(&square, &padded.slow_square());
     }
 
     #[macro_rules_attr::apply(proptest)]
@@ -5163,6 +5320,17 @@ mod tests {
                 .last()
                 .unwrap()
         );
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn structured_multiple_of_own_degree_is_monic_multiple(
+        #[filter(#polynomial.degree() > 0)] polynomial: BfePoly,
+    ) {
+        let n = polynomial.degree() as usize;
+        let multiple = polynomial.structured_multiple_of_degree(n);
+        prop_assert!(multiple.reduce_long_division(&polynomial).is_zero());
+        prop_assert_eq!(n as isize, multiple.degree());
+        prop_assert_eq!(Some(bfe!(1)), multiple.leading_coefficient());
     }
 
     #[macro_rules_attr::apply(proptest)]

@@ -397,7 +397,16 @@ impl<T: BFieldCodec> BFieldCodec for Vec<T> {
         Ok(Box::new(vec))
     }
 
+    /// # Panics
+    ///
+    /// Panics if `self` is non-empty and its items have static length 0, like
+    /// `()` or `PhantomData`. Decoding rejects such encodings, since they do
+    /// not bound the number of items.
     fn encode(&self) -> Vec<BFieldElement> {
+        assert!(
+            self.is_empty() || T::static_length() != Some(0),
+            "cannot encode a non-empty list of items of length 0"
+        );
         let mut encoding = bfe_vec![self.len()];
         encoding.extend(bfield_codec_encode_list(self.iter()));
         encoding
@@ -442,7 +451,10 @@ where
         };
 
         // Indicated sequence length is 1 + field size, as the size indicator takes up 1 word.
-        let indicated_sequence_length = coefficients_field_length_indicator + 1;
+        let Some(indicated_sequence_length) = coefficients_field_length_indicator.checked_add(1)
+        else {
+            return Err(Self::Error::Other(BFieldCodecError::InvalidLengthIndicator));
+        };
         let decoded_vec = match sequence.len().cmp(&indicated_sequence_length) {
             Ordering::Equal => Vec::<T>::decode(&sequence[1..]),
             Ordering::Less => Err(BFieldCodecError::SequenceTooShort),
@@ -501,10 +513,15 @@ fn bfield_codec_decode_list_with_statically_sized_items<T: BFieldCodec>(
         return Err(BFieldCodecError::SequenceTooLong);
     }
 
-    // `chunks_exact` panics on argument 0
+    // Items of length 0 take up no space in the encoding, so the encoding does
+    // not bound their number. Decoding any number of them would let a short
+    // encoding cost arbitrary time and memory. Also, `chunks_exact` panics on
+    // argument 0.
     if item_length == 0 {
-        let vec = (0..num_items).map(|_| *T::decode(&[]).unwrap()).collect();
-        return Ok(vec);
+        return match num_items {
+            0 => Ok(Vec::new()),
+            _ => Err(BFieldCodecError::InvalidLengthIndicator),
+        };
     }
 
     // Initializing the vector with the indicated capacity allows a DOS.
@@ -529,12 +546,16 @@ fn bfield_codec_decode_list_with_dynamically_sized_items<T: BFieldCodec>(
             .ok_or(BFieldCodecError::MissingLengthIndicator)?;
         let item_length = usize::try_from(item_length)?;
         sequence_index += 1;
-        if sequence.len() < sequence_index + item_length {
-            return Err(BFieldCodecError::SequenceTooShort);
-        }
-        let item = *T::decode(&sequence[sequence_index..sequence_index + item_length])
-            .map_err(|e| e.into())?;
-        sequence_index += item_length;
+
+        // On targets with 32-bit `usize`, like wasm32, the sum can overflow.
+        let item_end = sequence_index
+            .checked_add(item_length)
+            .ok_or(BFieldCodecError::SequenceTooShort)?;
+        let raw_item = sequence
+            .get(sequence_index..item_end)
+            .ok_or(BFieldCodecError::SequenceTooShort)?;
+        let item = *T::decode(raw_item).map_err(|e| e.into())?;
+        sequence_index = item_end;
         vec.push(item);
     }
     if sequence.len() != sequence_index {
@@ -1030,16 +1051,47 @@ mod tests {
 
         test_case! { fn with_nested_vec for WithNestedVec: None }
 
-        #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec, Arbitrary)]
+        #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec)]
         struct VecWithZst(Vec<()>);
 
-        /// Because Zero-Sized Types don't take up space in the encoding,
-        /// many of the usual checks are nonsensical.
-        #[macro_rules_attr::apply(proptest)]
-        fn vec_with_zst(test_data: BFieldCodecPropertyTestData<VecWithZst>) {
-            prop_assert!(VecWithZst::static_length().is_none());
-            test_data.assert_decoding_too_long_encoding_fails()?;
-            test_data.assert_decoded_encoding_is_self()?;
+        /// Because Zero-Sized Types don't take up space in the encoding, the
+        /// encoding does not bound their number. Hence, only empty lists of
+        /// them can be encoded and decoded.
+        #[macro_rules_attr::apply(test)]
+        fn empty_vec_with_zst_round_trips() {
+            assert!(VecWithZst::static_length().is_none());
+            let value = VecWithZst(vec![]);
+            let encoding = value.encode();
+            assert_eq!(value, *VecWithZst::decode(&encoding).unwrap());
+
+            let too_long_encoding = [encoding, bfe_vec![0]].concat();
+            assert!(VecWithZst::decode(&too_long_encoding).is_err());
+        }
+
+        #[macro_rules_attr::apply(test)]
+        #[should_panic(expected = "cannot encode a non-empty list of items of length 0")]
+        fn encoding_non_empty_vec_with_zst_panics() {
+            let _ = VecWithZst(vec![()]).encode();
+        }
+
+        #[macro_rules_attr::apply(test)]
+        fn decoding_non_empty_vec_with_zst_fails() {
+            assert!(VecWithZst::decode(&bfe_array![1]).is_err());
+        }
+
+        #[macro_rules_attr::apply(test)]
+        fn decoding_huge_vec_of_zero_length_items_fails_fast() {
+            let encoding = bfe_vec![1, BFieldElement::MAX];
+            assert!(VecWithZst::decode(&encoding).is_err());
+        }
+
+        /// On targets with 32-bit `usize`, like wasm32, the item's end index
+        /// used to overflow.
+        #[macro_rules_attr::apply(test)]
+        fn decoding_vec_with_item_length_u32_max_fails() {
+            let mut encoding = bfe_vec![1, u32::MAX];
+            encoding.resize(16, bfe!(0));
+            assert!(Vec::<Vec<BFieldElement>>::decode(&encoding).is_err());
         }
 
         #[derive(Debug, Clone, PartialEq, Eq, BFieldCodec, Arbitrary)]
