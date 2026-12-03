@@ -1632,10 +1632,7 @@ where
         intermediate_remainder.reduce_with_reversed_inverse(modulus, &reversed_modulus_inverse)
     }
 
-    /// Only marked `pub` for benchmarking purposes. Not considered part of the
-    /// public API.
-    #[doc(hidden)]
-    pub fn shift_factor_ntt_with_tail_length(&self) -> (Vec<FF>, usize)
+    pub(crate) fn shift_factor_ntt_with_tail_length(&self) -> (Vec<FF>, usize)
     where
         FF: 'static,
     {
