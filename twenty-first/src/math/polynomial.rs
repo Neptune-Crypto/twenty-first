@@ -1734,7 +1734,7 @@ where
     /// # Panics
     ///
     /// Panics if the polynomial is zero, or if its degree is larger than n
-    pub fn structured_multiple_of_degree(&self, n: usize) -> Polynomial<'static, FF> {
+    pub(crate) fn structured_multiple_of_degree(&self, n: usize) -> Polynomial<'static, FF> {
         let Ok(degree) = usize::try_from(self.degree()) else {
             panic!("cannot compute multiples of zero");
         };
