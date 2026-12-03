@@ -3013,28 +3013,6 @@ where
         Polynomial::new(coefficients)
     }
 
-    /// The degree-`k` polynomial with the same `k + 1` leading coefficients as
-    /// `self`.
-    ///
-    /// To be more precise: The degree of the result will be the minimum of `k`
-    /// and [`Self::degree()`]. This implies, among other things, that if `self`
-    /// [is zero](Self::is_zero()), the result will also be zero, independent
-    /// of `k`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use twenty_first::prelude::*;
-    /// let f = Polynomial::new(bfe_vec![0, 1, 2, 3, 4]); // 4x⁴ + 3x³ + 2x² + 1x¹ + 0
-    /// let g = f.truncate(2);                            // 4x² + 3x¹ + 2
-    /// assert_eq!(Polynomial::new(bfe_vec![2, 3, 4]), g);
-    /// ```
-    pub fn truncate(&self, k: usize) -> Self {
-        let coefficients = self.coefficients.iter().copied();
-        let coefficients = coefficients.rev().take(k + 1).rev().collect();
-        Self::new(coefficients)
-    }
-
     /// `self % x^n`
     ///
     /// A special case of [Self::rem], and faster.
@@ -4380,52 +4358,6 @@ mod tests {
         assert_eq!(expected, res_numerator_not_normalized_0);
         assert_eq!(expected, res_numerator_not_normalized_1);
         assert_eq!(expected, res_numerator_not_normalized_2);
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn leading_coefficient_of_truncated_polynomial_is_same_as_original_leading_coefficient(
-        poly: BfePoly,
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let Some(lc) = poly.leading_coefficient() else {
-            let reason = "test is only sensible if polynomial has a leading coefficient";
-            return Err(TestCaseError::Reject(reason.into()));
-        };
-        let truncated_poly = poly.truncate(truncation_point);
-        let Some(trunc_lc) = truncated_poly.leading_coefficient() else {
-            let reason = "test is only sensible if truncated polynomial has a leading coefficient";
-            return Err(TestCaseError::Reject(reason.into()));
-        };
-        prop_assert_eq!(lc, trunc_lc);
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncated_polynomial_is_of_degree_min_of_truncation_point_and_poly_degree(
-        poly: BfePoly,
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let expected_degree = poly.degree().min(truncation_point.try_into().unwrap());
-        prop_assert_eq!(expected_degree, poly.truncate(truncation_point).degree());
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncating_zero_polynomial_gives_zero_polynomial(
-        #[strategy(..50_usize)] truncation_point: usize,
-    ) {
-        let poly = Polynomial::<BFieldElement>::zero().truncate(truncation_point);
-        prop_assert!(poly.is_zero());
-    }
-
-    #[macro_rules_attr::apply(proptest)]
-    fn truncation_negates_degree_shifting(
-        #[strategy(0_usize..30)] shift: usize,
-        #[strategy(..50_usize)] truncation_point: usize,
-        #[filter(#poly.degree() >= #truncation_point as isize)] poly: BfePoly,
-    ) {
-        prop_assert_eq!(
-            poly.truncate(truncation_point),
-            poly.shift_coefficients(shift).truncate(truncation_point)
-        );
     }
 
     #[macro_rules_attr::apply(proptest)]
