@@ -115,10 +115,11 @@ impl<FF: FiniteField> Debug for Polynomial<'_, FF> {
     }
 }
 
-// Not derived because `PartialEq` is also not derived.
+// Not derived because `PartialEq` is also not derived. Like `PartialEq`,
+// ignores trailing zero coefficients, so that equal polynomials hash equally.
 impl<FF: FiniteField> Hash for Polynomial<'_, FF> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.coefficients.hash(state);
+        self.coefficients().hash(state);
     }
 }
 
@@ -5093,6 +5094,27 @@ mod tests {
     #[macro_rules_attr::apply(proptest)]
     fn polynomial_squaring_is_equivalent_to_multiplication_with_self(poly: BfePoly) {
         prop_assert_eq!(poly.clone() * poly.clone(), poly.square());
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn hashing_ignores_trailing_zero_coefficients(
+        poly: BfePoly,
+        #[strategy(1_usize..10)] num_zeros: usize,
+    ) {
+        fn hash(poly: &BfePoly) -> u64 {
+            use std::hash::Hasher;
+
+            let mut hasher = std::hash::DefaultHasher::new();
+            poly.hash(&mut hasher);
+            hasher.finish()
+        }
+
+        let mut coefficients = poly.coefficients().to_vec();
+        coefficients.resize(coefficients.len() + num_zeros, bfe!(0));
+        let padded = Polynomial::new(coefficients);
+
+        prop_assert_eq!(&poly, &padded);
+        prop_assert_eq!(hash(&poly), hash(&padded));
     }
 
     #[macro_rules_attr::apply(proptest)]
