@@ -1744,6 +1744,12 @@ where
                 [vec![FF::ZERO; n], vec![self.coefficients[0].inverse()]].concat(),
             );
         }
+        if degree == n {
+            // The only monic multiple of degree n. Also, the general case below
+            // requires n > degree.
+            let leading_coefficient = self.leading_coefficient().unwrap();
+            return self.scalar_mul(leading_coefficient.inverse());
+        }
 
         let reverse = self.reverse();
 
@@ -1754,7 +1760,7 @@ where
         // and arg = n - deg(f).
         // For a modulus of small degree, the quadratic algorithm is cheaper
         // than Newton iteration; see also `fast_reduce`.
-        let precision = (n - degree).max(1);
+        let precision = n - degree;
         let inverse_reverse = if degree * precision <= Self::QUADRATIC_REDUCTION_CUTOFF {
             reverse.formal_power_series_inverse_minimal(precision)
         } else {
@@ -5251,6 +5257,17 @@ mod tests {
                 .last()
                 .unwrap()
         );
+    }
+
+    #[macro_rules_attr::apply(proptest)]
+    fn structured_multiple_of_own_degree_is_monic_multiple(
+        #[filter(#polynomial.degree() > 0)] polynomial: BfePoly,
+    ) {
+        let n = polynomial.degree() as usize;
+        let multiple = polynomial.structured_multiple_of_degree(n);
+        prop_assert!(multiple.reduce_long_division(&polynomial).is_zero());
+        prop_assert_eq!(n as isize, multiple.degree());
+        prop_assert_eq!(Some(bfe!(1)), multiple.leading_coefficient());
     }
 
     #[macro_rules_attr::apply(proptest)]
