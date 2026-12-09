@@ -727,8 +727,11 @@ impl MerkleTree {
 
     /// The leaf at the given [`MerkleTreeLeafIndex`], if it exists.
     pub fn leaf(&self, index: MerkleTreeLeafIndex) -> Option<Digest> {
-        let first_leaf_index = self.num_leafs();
-        self.node(first_leaf_index + index)
+        let num_leafs = self.num_leafs();
+        if index >= num_leafs {
+            return None;
+        }
+        self.node(num_leafs + index)
     }
 
     /// Produce a [`Vec`] of ([`MerkleTreeLeafIndex`], [`Digest`]) covering all
@@ -1488,6 +1491,20 @@ pub(crate) mod tests {
             };
             let verdict = proof.verify(tree.root());
             prop_assert!(verdict);
+        }
+    }
+
+    #[macro_rules_attr::apply(proptest(cases = 10))]
+    fn out_of_bounds_leaf_index_gives_none(test_tree: MerkleTreeToTest) {
+        let tree = test_tree.tree;
+        let num_leafs = tree.num_leafs();
+        for index in [
+            num_leafs,
+            num_leafs + 1,
+            usize::MAX - num_leafs + 1,
+            usize::MAX,
+        ] {
+            prop_assert_eq!(None, tree.leaf(index));
         }
     }
 

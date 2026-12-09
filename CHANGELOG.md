@@ -1,4 +1,34 @@
 
+## [4.0.0](https://github.com/Neptune-Crypto/twenty-first/compare/v3.2.0..v4.0.0) – 2026-12-09
+
+### 🐛 Bug Fixes
+
+- (!) *(mmr)* Authenticate leaf mutations in `verify_batch_update` ([12a39589](https://github.com/Neptune-Crypto/twenty-first/commit/12a39589))
+- (!) *(traits)* Seal trait `FiniteField` ([9e157bae](https://github.com/Neptune-Crypto/twenty-first/commit/9e157bae))
+- *(bfield_codec)* Check list item bounds without overflow ([63d37b23](https://github.com/Neptune-Crypto/twenty-first/commit/63d37b23))
+- (!) *(bfield_codec)* Reject non-empty lists of zero-length items ([4ca1b979](https://github.com/Neptune-Crypto/twenty-first/commit/4ca1b979))
+- *(bfe)* Reject non-canonical values when deserializing ([02b64b65](https://github.com/Neptune-Crypto/twenty-first/commit/02b64b65))
+- *(polynomial)* Square polynomials with trailing zero coefficients ([b8e0bc0b](https://github.com/Neptune-Crypto/twenty-first/commit/b8e0bc0b))
+- *(merkle_tree)* Return `None` for out-of-range leaf indices ([c1e991d7](https://github.com/Neptune-Crypto/twenty-first/commit/c1e991d7))
+- *(polynomial)* Divide cleanly on random cosets in `clean_divide` ([37468651](https://github.com/Neptune-Crypto/twenty-first/commit/37468651))
+- *(polynomial)* Make `Hash` agree with `PartialEq` ([aa53349a](https://github.com/Neptune-Crypto/twenty-first/commit/aa53349a))
+- (!) *(polynomial)* Remove method `truncate` ([5cd76ed3](https://github.com/Neptune-Crypto/twenty-first/commit/5cd76ed3))
+- *(polynomial)* Allow structured multiple of the polynomial's own degree ([22a1390f](https://github.com/Neptune-Crypto/twenty-first/commit/22a1390f))
+- *(mmr)* Reject appends beyond the maximal leaf count ([c4ce0a10](https://github.com/Neptune-Crypto/twenty-first/commit/c4ce0a10))
+- *(mmr)* Check all membership proofs before mutating in `verify_batch_update` ([451b6eb4](https://github.com/Neptune-Crypto/twenty-first/commit/451b6eb4))
+- *(polynomial)* Detect unclean division in debug builds ([9160e2c8](https://github.com/Neptune-Crypto/twenty-first/commit/9160e2c8))
+- (!) *(bfield_codec)* Refuse to encode non-empty lists of zero-length items ([dfc5ae84](https://github.com/Neptune-Crypto/twenty-first/commit/dfc5ae84))
+
+### ⚡️ Performance
+
+- *(polynomial)* Make `par_clean_divide` generic over the field ([37631a84](https://github.com/Neptune-Crypto/twenty-first/commit/37631a84))
+
+### ♻️ Refactor
+
+- (!) *(polynomial)* Make `structured_multiple_of_degree` crate-private ([db13d8ea](https://github.com/Neptune-Crypto/twenty-first/commit/db13d8ea))
+- (!) *(polynomial)* Make `shift_factor_ntt_with_tail_length` crate-private ([0395ae80](https://github.com/Neptune-Crypto/twenty-first/commit/0395ae80))
+
+
 ## [3.2.0](https://github.com/Neptune-Crypto/twenty-first/compare/v3.1.1..v3.2.0) – 2026-11-25
 
 ### ✨ Features

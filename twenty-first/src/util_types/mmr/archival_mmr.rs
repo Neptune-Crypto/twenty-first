@@ -131,9 +131,14 @@ impl Mmr for ArchivalMmr {
         new_peaks: &[Digest],
         appended_leafs: &[Digest],
         leaf_mutations: Vec<LeafMutation>,
+        old_leafs: &[Digest],
     ) -> bool {
-        self.to_accumulator()
-            .verify_batch_update(new_peaks, appended_leafs, leaf_mutations)
+        self.to_accumulator().verify_batch_update(
+            new_peaks,
+            appended_leafs,
+            leaf_mutations,
+            old_leafs,
+        )
     }
 
     fn to_accumulator(&self) -> MmrAccumulator {
@@ -356,6 +361,7 @@ mod tests {
                 &archival_mmr_appended.peaks(),
                 &[new_leaf],
                 vec![],
+                &[],
             ));
 
             // Verify that failing MMR update for empty MMR fails gracefully
@@ -364,6 +370,7 @@ mod tests {
                 &archival_mmr_appended.peaks(),
                 &[],
                 leaf_mutations,
+                &[new_leaf],
             ));
         }
 
@@ -559,18 +566,29 @@ mod tests {
             for i in 0..size {
                 let leaf_index = i as u64;
                 let mp = archival.prove_membership(leaf_index);
+                let old_leaf = archival.get_leaf(leaf_index);
 
                 // Verify the update operation using the batch verifier
                 archival.mutate_leaf_unchecked(leaf_index, new_leaf);
                 let leaf_mutation = LeafMutation::new(leaf_index, new_leaf, mp.clone());
                 assert!(
-                    acc.verify_batch_update(&archival.peaks(), &[], vec![leaf_mutation.clone()]),
+                    acc.verify_batch_update(
+                        &archival.peaks(),
+                        &[],
+                        vec![leaf_mutation.clone()],
+                        &[old_leaf]
+                    ),
                     "Valid batch update parameters must succeed"
                 );
 
                 let bad_leaf_mutation = LeafMutation::new(leaf_index, bad_leaf, mp);
                 assert!(
-                    !acc.verify_batch_update(&archival.peaks(), &[], vec![bad_leaf_mutation]),
+                    !acc.verify_batch_update(
+                        &archival.peaks(),
+                        &[],
+                        vec![bad_leaf_mutation],
+                        &[old_leaf]
+                    ),
                     "Invalid batch update parameters must fail"
                 );
 
@@ -637,6 +655,7 @@ mod tests {
                 &archival_batch.peaks(),
                 &leaf_digests,
                 vec![],
+                &[],
             ));
         }
     }
@@ -673,7 +692,7 @@ mod tests {
 
         let new_peaks: Vec<Digest> = new_peaks_and_heights.iter().map(|x| x.0).collect();
         assert!(
-            original_mmr.verify_batch_update(&new_peaks, &[new_input_hash], vec![]),
+            original_mmr.verify_batch_update(&new_peaks, &[new_input_hash], vec![], &[]),
             "verify batch update must succeed for a single append"
         );
 
@@ -702,7 +721,12 @@ mod tests {
             .map(|i| LeafMutation::new(i, new_leaf, mps[i as usize].clone()))
             .collect_vec();
         assert!(
-            mmr_after_append.verify_batch_update(&mmr.peaks(), &[], leaf_mutations),
+            mmr_after_append.verify_batch_update(
+                &mmr.peaks(),
+                &[],
+                leaf_mutations,
+                &[input_hash, new_input_hash]
+            ),
             "The batch update of two leaf mutations must verify"
         );
     }
@@ -893,7 +917,7 @@ mod tests {
             // verify_append
             let new_leaf_hash: Digest = random();
             mmr.append(new_leaf_hash);
-            assert!(mmr_original.verify_batch_update(&mmr.peaks(), &[new_leaf_hash], vec![]));
+            assert!(mmr_original.verify_batch_update(&mmr.peaks(), &[new_leaf_hash], vec![], &[]));
         }
     }
 

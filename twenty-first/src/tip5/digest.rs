@@ -729,6 +729,12 @@ pub(crate) mod tests {
                     assert_eq!(bincode::deserialize::<Digest>(&bytes).unwrap(), digest);
                 }
             }
+
+            #[macro_rules_attr::apply(test)]
+            fn deserializing_non_canonical_digest_fails() {
+                let bytes = [0xff; Digest::BYTES];
+                assert!(bincode::deserialize::<Digest>(&bytes).is_err());
+            }
         }
     }
 }
