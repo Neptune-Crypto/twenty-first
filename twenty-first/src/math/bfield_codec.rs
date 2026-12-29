@@ -107,7 +107,7 @@ macro_rules! impl_bfield_codec_for_big_primitive_uint {
                 if sequence.len() > $size {
                     return Err(Self::Error::SequenceTooLong);
                 }
-                if sequence.iter().any(|s| s.value() > u32::MAX.into()) {
+                if sequence.iter().any(|s| s.value() > u64::from(u32::MAX)) {
                     return Err(Self::Error::ElementOutOfRange);
                 }
 
