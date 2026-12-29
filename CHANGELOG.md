@@ -1,4 +1,10 @@
 
+## [4.0.1](https://github.com/Neptune-Crypto/twenty-first/compare/v4.0.0..v4.0.1) – 2026-12-29
+
+### 🐛 Bug Fixes
+
+- *(bfield_codec)* Name the type of the bound on wide integers ([ea43bee2](https://github.com/Neptune-Crypto/twenty-first/commit/ea43bee2))
+
 ## [4.0.0](https://github.com/Neptune-Crypto/twenty-first/compare/v3.2.0..v4.0.0) – 2026-12-09
 
 ### 🐛 Bug Fixes
